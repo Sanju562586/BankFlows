@@ -4,6 +4,21 @@ server:
 spring:
   application:
     name: payment-service
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: payment-service-group
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      properties:
+        spring.json.trusted.packages: "com.bankflow.*"
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bankflow_payments}
     username: ${SPRING_DATASOURCE_USERNAME:bankflow}
@@ -19,6 +34,16 @@ spring:
         format_sql: true
 
 bankflow:
+  kafka:
+    replication-factor: 1
+    retry:
+      interval-ms: 1000
+      max-attempts: 3
+  services:
+    account:
+      url: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
+      connect-timeout-ms: 3000
+      read-timeout-ms: 5000
   payment:
     limits:
       upi-max: 100000.00

@@ -1,6 +1,7 @@
 package com.bankflow.payment.service;
 
 import com.bankflow.common.enums.TransactionStatus;
+import com.bankflow.common.events.TransactionInitiatedEvent;
 import com.bankflow.payment.config.PaymentProperties;
 import com.bankflow.payment.domain.IdempotencyRecord;
 import com.bankflow.payment.domain.IdempotencyStatus;
@@ -10,6 +11,7 @@ import com.bankflow.payment.dto.PaymentResponse;
 import com.bankflow.payment.exception.DuplicatePaymentException;
 import com.bankflow.payment.exception.PaymentNotFoundException;
 import com.bankflow.payment.exception.PaymentValidationException;
+import com.bankflow.payment.messaging.BankFlowEventPublisher;
 import com.bankflow.payment.repository.IdempotencyRecordRepository;
 import com.bankflow.payment.repository.PaymentTransactionRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -20,8 +22,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,10 +35,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
 
+    private static final String TXN_EVENTS_TOPIC = "txn-events";
+
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final IdempotencyRecordRepository idempotencyRecordRepository;
     private final PaymentProperties paymentProperties;
     private final ObjectMapper objectMapper;
+    private final BankFlowEventPublisher bankFlowEventPublisher;
 
     @Override
     @Transactional
@@ -106,7 +114,37 @@ public class PaymentServiceImpl implements PaymentService {
         reservation.setResponseBody(serializeResponse(response));
         idempotencyRecordRepository.save(reservation);
 
+        TransactionInitiatedEvent event = new TransactionInitiatedEvent(
+                "evt-" + UUID.randomUUID(),
+                saved.getId(),
+                saved.getIdempotencyKey(),
+                saved.getFromAccountId(),
+                saved.getToAccountId(),
+                saved.getAmount(),
+                saved.getCurrency(),
+                saved.getPaymentMode(),
+                null,
+                null,
+                null,
+                saved.getRemarks(),
+                saved.getCreatedAt() != null ? saved.getCreatedAt() : Instant.now()
+        );
+        publishAfterCommit(TXN_EVENTS_TOPIC, saved.getId(), event);
+
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
+    }
+
+    private void publishAfterCommit(String topic, String key, Object payload) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    bankFlowEventPublisher.publish(topic, key, payload);
+                }
+            });
+        } else {
+            bankFlowEventPublisher.publish(topic, key, payload);
+        }
     }
 
     @Override
