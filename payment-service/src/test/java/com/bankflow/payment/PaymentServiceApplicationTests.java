@@ -170,4 +170,38 @@ class PaymentServiceApplicationTests {
         assertThat(statuses).contains(202);
         assertThat(statuses).allMatch(code -> code == 202 || code == 409);
     }
+
+    @Test
+    void shouldRejectReusedIdempotencyKeyWithDifferentPayloadAndListAllPayments() throws Exception {
+        String key = "idem-mismatch-" + UUID.randomUUID();
+        PaymentRequest first = new PaymentRequest(
+                "acc-101",
+                "acc-102",
+                new BigDecimal("1000.00"),
+                PaymentMode.UPI,
+                "First"
+        );
+        mockMvc.perform(post("/payments")
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(first)))
+                .andExpect(status().isAccepted());
+
+        PaymentRequest different = new PaymentRequest(
+                "acc-101",
+                "acc-103",
+                new BigDecimal("5000.00"),
+                PaymentMode.UPI,
+                "Tampered"
+        );
+        mockMvc.perform(post("/payments")
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(different)))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(get("/payments"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].transactionId").isNotEmpty());
+    }
 }

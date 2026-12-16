@@ -12,6 +12,9 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 bankflow:
+  services:
+    account:
+      url: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
   notifications:
     sms:
       mock: ${SMS_MOCK:true}

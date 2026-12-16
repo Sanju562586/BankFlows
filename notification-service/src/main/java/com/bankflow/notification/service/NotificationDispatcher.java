@@ -48,9 +48,7 @@ public class NotificationDispatcher {
     )
 
     public NotificationRecord dispatch(NotificationPayload payload) {
-        String notificationId = (payload.notificationId() != null && !payload.notificationId().isBlank())
-                ? payload.notificationId()
-                : "notif-" + UUID.randomUUID().toString().substring(0, 8);
+        String notificationId = resolveNotificationId(payload);
         NotificationPayload effectivePayload = (payload.notificationId() != null && !payload.notificationId().isBlank())
                 ? payload
                 : new NotificationPayload(
@@ -99,17 +97,14 @@ public class NotificationDispatcher {
 
     @Recover
     public NotificationRecord recover(DeliveryException ex, NotificationPayload payload) {
-        String notificationId = payload.notificationId();
-        NotificationRecord record = (notificationId != null) ? recordsById.get(notificationId) : null;
+        String notificationId = resolveNotificationId(payload);
+        NotificationRecord record = recordsById.get(notificationId);
 
         if (record == null) {
-            String fallbackId = (notificationId != null && !notificationId.isBlank())
-                    ? notificationId
-                    : "notif-" + UUID.randomUUID().toString().substring(0, 8);
-            record = createInitialRecord(fallbackId, payload);
+            record = createInitialRecord(notificationId, payload);
             record.setAttempts(3);
-            recordsById.put(fallbackId, record);
-            appendToHistory(fallbackId);
+            recordsById.put(notificationId, record);
+            appendToHistory(notificationId);
         }
 
         record.setStatus(NotificationStatus.FAILED);
@@ -122,11 +117,26 @@ public class NotificationDispatcher {
         return record;
     }
 
+    private String resolveNotificationId(NotificationPayload payload) {
+        if (payload.notificationId() != null && !payload.notificationId().isBlank()) {
+            return payload.notificationId().trim();
+        }
+        String raw = String.join("|",
+                String.valueOf(payload.customerId()),
+                String.valueOf(payload.transactionId()),
+                String.valueOf(payload.channel()),
+                String.valueOf(payload.createdAt())
+        );
+        return "notif-" + UUID.nameUUIDFromBytes(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .toString().substring(0, 8);
+    }
+
     public List<NotificationRecord> getAllRecords() {
         synchronized (insertionOrder) {
             List<NotificationRecord> result = new ArrayList<>(insertionOrder.size());
-            for (String id : insertionOrder) {
-                NotificationRecord rec = recordsById.get(id);
+            var it = insertionOrder.descendingIterator();
+            while (it.hasNext()) {
+                NotificationRecord rec = recordsById.get(it.next());
                 if (rec != null) {
                     result.add(rec);
                 }
@@ -138,11 +148,13 @@ public class NotificationDispatcher {
     public List<NotificationRecord> getFeed(int limit) {
         List<NotificationRecord> all = getAllRecords();
         int safeLimit = Math.max(1, Math.min(limit, maxHistory));
-        int fromIndex = Math.max(0, all.size() - safeLimit);
-        return all.subList(fromIndex, all.size());
+        return all.subList(0, Math.min(safeLimit, all.size()));
     }
 
     public List<NotificationRecord> getByCustomerId(String customerId) {
+        if (customerId == null || customerId.isBlank()) {
+            return List.of();
+        }
         return getAllRecords().stream()
                 .filter(r -> customerId.equals(r.getCustomerId()))
                 .toList();

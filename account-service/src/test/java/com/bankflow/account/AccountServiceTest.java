@@ -15,6 +15,7 @@ import com.bankflow.account.dto.TransferRequest;
 import com.bankflow.account.dto.TransferResponse;
 import com.bankflow.account.entity.Account;
 import com.bankflow.account.exception.InsufficientBalanceException;
+import com.bankflow.account.exception.InvalidOperationException;
 import com.bankflow.account.repository.AccountRepository;
 import com.bankflow.account.repository.AccountTransactionRepository;
 import com.bankflow.account.service.AccountServiceImpl;
@@ -159,6 +160,8 @@ class AccountServiceTest {
         recipient.setBalance(new BigDecimal("500.00"));
         recipient.setStatus("ACTIVE");
 
+        when(accountRepository.findById("acc-1")).thenReturn(Optional.of(sender));
+        when(accountRepository.findById("acc-2")).thenReturn(Optional.of(recipient));
         when(accountRepository.findByIdForUpdate("acc-1")).thenReturn(Optional.of(sender));
         when(accountRepository.findByIdForUpdate("acc-2")).thenReturn(Optional.of(recipient));
 
@@ -185,6 +188,8 @@ class AccountServiceTest {
         recipient.setBalance(new BigDecimal("500.00"));
         recipient.setStatus("ACTIVE");
 
+        when(accountRepository.findById("acc-1")).thenReturn(Optional.of(sender));
+        when(accountRepository.findById("acc-2")).thenReturn(Optional.of(recipient));
         when(accountRepository.findByIdForUpdate("acc-1")).thenReturn(Optional.of(sender));
         when(accountRepository.findByIdForUpdate("acc-2")).thenReturn(Optional.of(recipient));
 
@@ -196,5 +201,42 @@ class AccountServiceTest {
         );
         assertEquals(new BigDecimal("100.00"), sender.getBalance());
         assertEquals(new BigDecimal("500.00"), recipient.getBalance());
+    }
+
+    @Test
+    void transfer_sameAccountByIdAndAccountNumber_shouldThrowInvalidOperationException() {
+        Account account = new Account();
+        account.setId("acc-1");
+        account.setAccountNumber("1111111111");
+        account.setBalance(new BigDecimal("1000.00"));
+        account.setStatus("ACTIVE");
+
+        when(accountRepository.findById("acc-1")).thenReturn(Optional.of(account));
+        when(accountRepository.findById("1111111111")).thenReturn(Optional.empty());
+        when(accountRepository.findByAccountNumber("1111111111")).thenReturn(Optional.of(account));
+
+        TransferRequest request = new TransferRequest("acc-1", "1111111111", new BigDecimal("100.00"), "Self");
+        assertThrows(InvalidOperationException.class, () -> accountService.transfer(request));
+    }
+
+    @Test
+    void updateBalance_duplicateTransactionIdAndOperation_shouldBeIdempotent() {
+        Account account = new Account();
+        account.setId("acc-101");
+        account.setAccountNumber("1234567890");
+        account.setCurrency("INR");
+        account.setBalance(new BigDecimal("900.00"));
+        account.setStatus("ACTIVE");
+
+        when(accountRepository.findByIdForUpdate("acc-101")).thenReturn(Optional.of(account));
+        when(transactionRepository.existsByTransactionIdAndAccountIdAndOperationType("txn-1", "acc-101", "DEBIT"))
+                .thenReturn(true);
+
+        BalanceResponse res = accountService.updateBalance(
+                "acc-101",
+                new BalanceOperationRequest("txn-1", "DEBIT", new BigDecimal("100.00"), "acc-102", "Retry")
+        );
+
+        assertEquals(new BigDecimal("900.00"), res.balance());
     }
 }

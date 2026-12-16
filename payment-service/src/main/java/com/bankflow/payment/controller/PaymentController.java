@@ -3,6 +3,7 @@ package com.bankflow.payment.controller;
 import com.bankflow.payment.dto.PaymentRequest;
 import com.bankflow.payment.dto.PaymentResponse;
 import com.bankflow.payment.service.PaymentService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -27,11 +28,18 @@ public class PaymentController {
     public ResponseEntity<PaymentResponse> initiatePayment(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestHeader(value = "X-Idempotency-Key", required = false) String xIdempotencyKey,
+            @RequestHeader(value = "X-Device-Fingerprint", required = false) String deviceFingerprint,
+            @RequestHeader(value = "User-Agent", required = false) String userAgent,
+            @RequestHeader(value = "X-Forwarded-For", required = false) String forwardedFor,
+            HttpServletRequest servletRequest,
             @Valid @RequestBody PaymentRequest request
     ) {
         String effectiveKey = (idempotencyKey != null && !idempotencyKey.isBlank())
                 ? idempotencyKey : xIdempotencyKey;
-        return paymentService.initiatePayment(effectiveKey, request);
+        String clientIp = (forwardedFor != null && !forwardedFor.isBlank())
+                ? forwardedFor.split(",")[0].trim()
+                : (servletRequest != null ? servletRequest.getRemoteAddr() : null);
+        return paymentService.initiatePayment(effectiveKey, request, clientIp, deviceFingerprint, userAgent);
     }
 
     @GetMapping("/{id}")
@@ -45,7 +53,12 @@ public class PaymentController {
     }
 
     @GetMapping
-    public ResponseEntity<List<PaymentResponse>> getPaymentsByAccount(@RequestParam("accountId") String accountId) {
+    public ResponseEntity<List<PaymentResponse>> getPayments(
+            @RequestParam(value = "accountId", required = false) String accountId
+    ) {
+        if (accountId == null || accountId.isBlank()) {
+            return ResponseEntity.ok(paymentService.getAllPayments());
+        }
         return ResponseEntity.ok(paymentService.getPaymentsByAccountId(accountId));
     }
 }

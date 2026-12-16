@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -91,7 +92,7 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional(readOnly = true)
     public List<AccountResponse> getAllAccounts() {
-        return accountRepository.findAll().stream()
+        return accountRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt")).stream()
                 .map(this::toAccountResponse)
                 .toList();
     }
@@ -118,12 +119,9 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional
     public BalanceResponse updateBalance(String accountIdentifier, BalanceOperationRequest request) {
-        Account account = findAccountForUpdate(accountIdentifier);
-
-        if (!"ACTIVE".equalsIgnoreCase(account.getStatus())) {
-            throw new InvalidOperationException("Account is not active: " + account.getId());
+        if (request.transactionId() == null || request.transactionId().isBlank()) {
+            throw new InvalidOperationException("Transaction ID must be provided");
         }
-
         if (request.amount() == null || request.amount().compareTo(BigDecimal.ZERO) <= 0) {
             throw new InvalidOperationException("Amount must be greater than zero");
         }
@@ -131,6 +129,29 @@ public class AccountServiceImpl implements AccountService {
         String operation = request.operationType() != null
                 ? request.operationType().trim().toUpperCase(Locale.ROOT)
                 : "";
+        if (!"DEBIT".equals(operation) && !"CREDIT".equals(operation)) {
+            throw new InvalidOperationException("Unsupported operation type: " + request.operationType());
+        }
+
+        Account account = findAccountForUpdate(accountIdentifier);
+        String txId = request.transactionId().trim();
+
+        // Idempotent replay protection under PESSIMISTIC_WRITE lock
+        if (transactionRepository.existsByTransactionIdAndAccountIdAndOperationType(txId, account.getId(), operation)) {
+            log.info("Idempotent balance operation replay ignored: txnId={} accountId={} op={}",
+                    txId, account.getId(), operation);
+            return new BalanceResponse(
+                    account.getId(),
+                    account.getAccountNumber(),
+                    account.getCurrency(),
+                    account.getBalance(),
+                    account.getUpdatedAt()
+            );
+        }
+
+        if (!"ACTIVE".equalsIgnoreCase(account.getStatus())) {
+            throw new InvalidOperationException("Account is not active: " + account.getId());
+        }
 
         BigDecimal previousBalance = account.getBalance();
         BigDecimal updatedBalance;
@@ -150,9 +171,10 @@ public class AccountServiceImpl implements AccountService {
 
         account.setBalance(updatedBalance);
         Account saved = accountRepository.save(account);
+        accountRepository.flush();
 
         recordLedgerEntry(
-                request.transactionId(),
+                txId,
                 saved.getId(),
                 request.amount(),
                 operation,
@@ -161,7 +183,7 @@ public class AccountServiceImpl implements AccountService {
                 updatedBalance
         );
 
-        publishBalanceUpdated(saved, previousBalance, updatedBalance, request.amount(), operation, request.transactionId(), request.counterpartyAccountId());
+        publishBalanceUpdated(saved, previousBalance, updatedBalance, request.amount(), operation, txId, request.counterpartyAccountId());
 
         return new BalanceResponse(
                 saved.getId(),
@@ -175,24 +197,30 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional
     public TransferResponse transfer(TransferRequest request) {
-        if (request.fromAccountId() == null || request.toAccountId() == null) {
+        if (request.fromAccountId() == null || request.fromAccountId().isBlank()
+                || request.toAccountId() == null || request.toAccountId().isBlank()) {
             throw new InvalidOperationException("Source and destination accounts must be provided");
-        }
-        if (request.fromAccountId().trim().equalsIgnoreCase(request.toAccountId().trim())) {
-            throw new InvalidOperationException("Source and destination accounts cannot be the same");
         }
         if (request.amount() == null || request.amount().compareTo(BigDecimal.ZERO) <= 0) {
             throw new InvalidOperationException("Transfer amount must be greater than zero");
         }
 
+        // Resolve canonical account IDs first so mixed ID / accountNumber references
+        // cannot bypass self-transfer check or invert lock ordering.
+        Account resolvedFrom = findAccountByIdOrNumber(request.fromAccountId());
+        Account resolvedTo = findAccountByIdOrNumber(request.toAccountId());
+        if (resolvedFrom.getId().equals(resolvedTo.getId())) {
+            throw new InvalidOperationException("Source and destination accounts cannot be the same");
+        }
+
         Account fromAccount;
         Account toAccount;
-        if (request.fromAccountId().compareTo(request.toAccountId()) < 0) {
-            fromAccount = findAccountForUpdate(request.fromAccountId());
-            toAccount = findAccountForUpdate(request.toAccountId());
+        if (resolvedFrom.getId().compareTo(resolvedTo.getId()) < 0) {
+            fromAccount = findAccountForUpdate(resolvedFrom.getId());
+            toAccount = findAccountForUpdate(resolvedTo.getId());
         } else {
-            toAccount = findAccountForUpdate(request.toAccountId());
-            fromAccount = findAccountForUpdate(request.fromAccountId());
+            toAccount = findAccountForUpdate(resolvedTo.getId());
+            fromAccount = findAccountForUpdate(resolvedFrom.getId());
         }
 
         if (!"ACTIVE".equalsIgnoreCase(fromAccount.getStatus())) {
@@ -200,6 +228,13 @@ public class AccountServiceImpl implements AccountService {
         }
         if (!"ACTIVE".equalsIgnoreCase(toAccount.getStatus())) {
             throw new InvalidOperationException("Recipient account is not active: " + toAccount.getId());
+        }
+        String fromCurrency = fromAccount.getCurrency() != null ? fromAccount.getCurrency() : "INR";
+        String toCurrency = toAccount.getCurrency() != null ? toAccount.getCurrency() : "INR";
+        if (!fromCurrency.equalsIgnoreCase(toCurrency)) {
+            throw new InvalidOperationException(
+                    "Currency mismatch between accounts (" + fromCurrency + " vs " + toCurrency + ")"
+            );
         }
 
         BigDecimal senderBalance = fromAccount.getBalance();
@@ -219,6 +254,7 @@ public class AccountServiceImpl implements AccountService {
 
         accountRepository.save(fromAccount);
         accountRepository.save(toAccount);
+        accountRepository.flush();
 
         String txnId = "txn-" + UUID.randomUUID().toString().substring(0, 8);
         String desc = request.description() != null && !request.description().isBlank()
@@ -251,18 +287,26 @@ public class AccountServiceImpl implements AccountService {
     }
 
     private Account findAccountByIdOrNumber(String identifier) {
-        return accountRepository.findById(identifier)
-                .or(() -> accountRepository.findByAccountNumber(identifier))
-                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + identifier));
+        String trimmed = identifier == null ? "" : identifier.trim();
+        if (trimmed.isEmpty()) {
+            throw new AccountNotFoundException("Account identifier must not be blank");
+        }
+        return accountRepository.findById(trimmed)
+                .or(() -> accountRepository.findByAccountNumber(trimmed))
+                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + trimmed));
     }
 
     private Account findAccountForUpdate(String identifier) {
-        Optional<Account> byId = accountRepository.findByIdForUpdate(identifier);
+        String trimmed = identifier == null ? "" : identifier.trim();
+        if (trimmed.isEmpty()) {
+            throw new AccountNotFoundException("Account identifier must not be blank");
+        }
+        Optional<Account> byId = accountRepository.findByIdForUpdate(trimmed);
         if (byId.isPresent()) {
             return byId.get();
         }
-        return accountRepository.findByAccountNumberForUpdate(identifier)
-                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + identifier));
+        return accountRepository.findByAccountNumberForUpdate(trimmed)
+                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + trimmed));
     }
 
     private void recordLedgerEntry(
