@@ -12,7 +12,9 @@ import com.bankflow.fraud.engine.RuleBasedFraudScoringEngine;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -40,6 +42,14 @@ public class FraudDetectionService {
     private final Map<String, Deque<Instant>> accountTxnTimestamps = new ConcurrentHashMap<>();
     private final Deque<FraudEvaluationResponse> recentEvaluations = new ConcurrentLinkedDeque<>();
     private final Deque<FraudAlertResponse> recentAlerts = new ConcurrentLinkedDeque<>();
+    private final Map<String, FraudEvaluationResponse> evaluatedEventCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, FraudEvaluationResponse> eldest) {
+                    return size() > 500;
+                }
+            }
+    );
 
     public FraudDetectionService(
             RuleBasedFraudScoringEngine scoringEngine,
@@ -51,6 +61,13 @@ public class FraudDetectionService {
     }
 
     public FraudEvaluationResponse evaluateEvent(TransactionInitiatedEvent event) {
+        if (event.transactionId() != null) {
+            FraudEvaluationResponse cached = evaluatedEventCache.get(event.transactionId());
+            if (cached != null) {
+                log.info("Skipping duplicate TransactionInitiatedEvent for txnId='{}'", event.transactionId());
+                return cached;
+            }
+        }
         FraudEvaluationRequest request = new FraudEvaluationRequest(
                 event.transactionId(),
                 event.fromAccountId(),
@@ -62,13 +79,32 @@ public class FraudDetectionService {
                 event.userAgent(),
                 event.occuredAt()
         );
-        return evaluateAndPublish(request);
+        FraudEvaluationResponse response = evaluateAndPublish(request);
+        if (event.transactionId() != null) {
+            evaluatedEventCache.put(event.transactionId(), response);
+        }
+        return response;
     }
 
     public FraudEvaluationResponse evaluateAndPublish(FraudEvaluationRequest request) {
-        Instant eventTime = request.occurredAt() != null ? request.occurredAt() : Instant.now();
-        int recentCount = recordAndCountVelocity(request.fromAccountId(), eventTime);
-        FraudEvaluationResponse response = scoringEngine.score(request, recentCount);
+        String effectiveTxnId = (request.transactionId() != null && !request.transactionId().isBlank())
+                ? request.transactionId().trim()
+                : "txn-eval-" + UUID.randomUUID().toString().substring(0, 8);
+        FraudEvaluationRequest normalizedRequest = new FraudEvaluationRequest(
+                effectiveTxnId,
+                request.fromAccountId().trim(),
+                request.toAccountId().trim(),
+                request.amount(),
+                request.paymentMode(),
+                request.clientIp(),
+                request.deviceFingerprint(),
+                request.userAgent(),
+                request.occurredAt()
+        );
+
+        Instant eventTime = normalizedRequest.occurredAt() != null ? normalizedRequest.occurredAt() : Instant.now();
+        int recentCount = recordAndCountVelocity(normalizedRequest.fromAccountId(), eventTime);
+        FraudEvaluationResponse response = scoringEngine.score(normalizedRequest, recentCount);
 
         recordEvaluation(response);
 
@@ -147,9 +183,7 @@ public class FraudDetectionService {
         Deque<Instant> timestamps = accountTxnTimestamps.computeIfAbsent(accountId, k -> new ArrayDeque<>());
         synchronized (timestamps) {
             Instant cutoff = now.minusSeconds(velocityWindowSeconds);
-            while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(cutoff)) {
-                timestamps.pollFirst();
-            }
+            timestamps.removeIf(t -> t.isBefore(cutoff));
             int countBeforeCurrent = timestamps.size();
             timestamps.addLast(now);
             return countBeforeCurrent;

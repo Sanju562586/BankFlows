@@ -19,7 +19,7 @@ public class FallbackController {
     @RequestMapping(value = "/{service}", method = {
             RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE
     }, produces = MediaType.APPLICATION_JSON_VALUE)
-    public Mono<ResponseEntity> serviceFallback(@PathVariable("service") String service) {
+    public Mono<ResponseEntity<Map<String, Object>>> serviceFallback(@PathVariable("service") String service) {
         Map<String, Object> payload = Map.of(
                 "timestamp", Instant.now().toString(),
                 "status", HttpStatus.SERVICE_UNAVAILABLE.value(),

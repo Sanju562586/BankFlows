@@ -7,4 +7,10 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface AccountTransactionRepository extends JpaRepository<AccountTransaction, Long> {
     Page<AccountTransaction> findByAccountIdOrderByCreatedAtDesc(String accountId, Pageable pageable);
+
+    boolean existsByTransactionIdAndAccountIdAndOperationType(
+            String transactionId,
+            String accountId,
+            String operationType
+    );
 }

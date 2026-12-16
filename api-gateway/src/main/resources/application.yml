@@ -30,6 +30,7 @@ spring:
               - X-Idempotency-Key
               - X-User-Id
               - X-User-Roles
+              - X-Device-Fingerprint
             exposedHeaders:
               - X-User-Id
               - X-User-Roles

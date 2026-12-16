@@ -1,0 +1,30 @@
+[
+  {
+    "id": "usr-admin-01",
+    "username": "sanjaykumardupati6@gmail.com",
+    "fullName": "Sanjay Kumar Dupati",
+    "email": "sanjaykumardupati6@gmail.com",
+    "phoneNumber": "9014680891",
+    "role": "ROLE_ADMIN",
+    "passwordHash": "6a1a3d2b10b7cc3d5fbed11d2ad3b751:1a6102de71aa2b27822a6cfec7f9a09aab7a68866f00ffcd5b03a2f59ec4ea6f158840d63c0e051f1021b96436bb8e32d6d99ce8f3b3c48f249a4c32137557a0",
+    "accountId": null,
+    "customerId": "cust-admin",
+    "verified": true,
+    "createdAt": "2026-12-16T07:47:17.097Z"
+  },
+  {
+    "id": "usr-55d97917",
+    "username": "sneha",
+    "fullName": "Sneha Amballa",
+    "email": "sneha.amballa0804@gmail.com",
+    "phoneNumber": "8317589978",
+    "role": "ROLE_CUSTOMER",
+    "passwordHash": "ecf9f897051c6590daca512d481b6423:2cee72c3a86c00376e2ea628d18ea6b0fdd7e3fc5e7b657fea46c4f1ef8e9cb2957b7387968ec324c6e786aa1044d32f58492ae7527897ee7b5f9481d21dba18",
+    "accountId": null,
+    "customerId": "cust-sneha-8zw9",
+    "verified": true,
+    "otpCodeHash": null,
+    "otpExpiresAt": null,
+    "createdAt": "2026-12-16T07:58:09.954Z"
+  }
+]

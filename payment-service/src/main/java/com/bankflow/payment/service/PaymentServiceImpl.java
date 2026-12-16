@@ -46,6 +46,18 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     @Transactional
     public ResponseEntity<PaymentResponse> initiatePayment(String idempotencyKey, PaymentRequest request) {
+        return initiatePayment(idempotencyKey, request, null, null, null);
+    }
+
+    @Override
+    @Transactional
+    public ResponseEntity<PaymentResponse> initiatePayment(
+            String idempotencyKey,
+            PaymentRequest request,
+            String clientIp,
+            String deviceFingerprint,
+            String userAgent
+    ) {
         String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
         validateRequest(request);
 
@@ -54,6 +66,7 @@ public class PaymentServiceImpl implements PaymentService {
             IdempotencyRecord existing = existingOpt.get();
             if (existing.getStatus() == IdempotencyStatus.PROCESSED && existing.getResponseBody() != null) {
                 PaymentResponse cachedResponse = deserializeResponse(existing.getResponseBody());
+                ensureSamePayload(normalizedKey, cachedResponse, request);
                 int cachedStatus = existing.getHttpStatus() != null
                         ? existing.getHttpStatus()
                         : HttpStatus.ACCEPTED.value();
@@ -83,6 +96,7 @@ public class PaymentServiceImpl implements PaymentService {
             IdempotencyRecord raced = idempotencyRecordRepository.findById(normalizedKey).orElse(null);
             if (raced != null && raced.getStatus() == IdempotencyStatus.PROCESSED && raced.getResponseBody() != null) {
                 PaymentResponse cachedResponse = deserializeResponse(raced.getResponseBody());
+                ensureSamePayload(normalizedKey, cachedResponse, request);
                 int cachedStatus = raced.getHttpStatus() != null
                         ? raced.getHttpStatus()
                         : HttpStatus.ACCEPTED.value();
@@ -123,9 +137,9 @@ public class PaymentServiceImpl implements PaymentService {
                 saved.getAmount(),
                 saved.getCurrency(),
                 saved.getPaymentMode(),
-                null,
-                null,
-                null,
+                clientIp,
+                deviceFingerprint,
+                userAgent,
                 saved.getRemarks(),
                 saved.getCreatedAt() != null ? saved.getCreatedAt() : Instant.now()
         );
@@ -178,6 +192,29 @@ public class PaymentServiceImpl implements PaymentService {
                 .stream()
                 .map(PaymentResponse::from)
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PaymentResponse> getAllPayments() {
+        return paymentTransactionRepository
+                .findTop100ByOrderByCreatedAtDesc()
+                .stream()
+                .map(PaymentResponse::from)
+                .toList();
+    }
+
+    private void ensureSamePayload(String key, PaymentResponse cached, PaymentRequest incoming) {
+        boolean sameFrom = cached.fromAccountId().equals(incoming.fromAccountId().trim());
+        boolean sameTo = cached.toAccountId().equals(incoming.toAccountId().trim());
+        boolean sameAmount = cached.amount() != null && incoming.amount() != null
+                && cached.amount().compareTo(incoming.amount()) == 0;
+        boolean sameMode = cached.paymentMode() == incoming.paymentMode();
+        if (!sameFrom || !sameTo || !sameAmount || !sameMode) {
+            throw new DuplicatePaymentException(
+                    "Idempotency-Key '" + key + "' was already used with a different payment payload"
+            );
+        }
     }
 
     private String normalizeIdempotencyKey(String idempotencyKey) {

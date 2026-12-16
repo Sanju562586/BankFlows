@@ -119,8 +119,4 @@ public class AccountTransaction {
     public Instant getCreatedAt() {
         return createdAt;
     }
-
-    public void setCon() {
-
-    }
 }

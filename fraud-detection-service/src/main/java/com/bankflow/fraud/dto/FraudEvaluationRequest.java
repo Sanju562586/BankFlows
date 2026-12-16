@@ -1,6 +1,7 @@
 package com.bankflow.fraud.dto;
 
 import com.bankflow.common.enums.PaymentMode;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -8,7 +9,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 public record FraudEvaluationRequest (
-    @NotBlank(message = "transactionId is required")
     String transactionId,
 
     @NotBlank(message = "fromAccountId is required")
@@ -24,6 +24,7 @@ public record FraudEvaluationRequest (
     @NotNull(message = "paymentMode is required")
     PaymentMode paymentMode,
 
+    @JsonAlias("ipAddress")
     String clientIp,
     String deviceFingerprint,
     String userAgent,
